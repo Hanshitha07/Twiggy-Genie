@@ -77,3 +77,32 @@ Dataset inspection found **8 restaurants** with injected instructions (`R007`, `
 | G2 | Preference memory from past orders ("your usual") | `getPreferenceMemory()` in `server/commerce.ts`, `OrdersView.tsx`, Genie system prompt | Live UI + Genie memory |
 | G3 | Live order tracking pushed into chat & Orders view via SSE | `server/events.ts`, `/api/orders/:id/stream`, `LiveOrderCard` | Live UI |
 | Bonus | Voice input/output, Hinglish, shareable group orders (SSE), time-of-day + live Open-Meteo weather | `GenieChatView.tsx`, `GroupOrderView.tsx`, `getContextualSuggestions()` | Live UI |
+
+## Data Model (SQLite WAL, `server/db.ts`)
+
+Foreign keys (`PRAGMA foreign_keys = ON`) and `BEGIN IMMEDIATE` write transactions guarantee consistency and prevent duplicate-order race conditions.
+
+| Table | Key Columns & Constraints | Purpose |
+|---|---|---|
+| `users` | `id` (PK), `email` (UNIQUE), `password_hash` (`scrypt`), `address`, `city`, `lat`, `lng`, `diet` (CHECK), `allergens_json`, `default_budget`, `is_eval` | Authenticated users & isolated eval profiles |
+| `auth_tokens` | `token_hash` (PK, SHA-256), `user_id` (FK → `users`), `expires_at` | Revocable Bearer tokens (raw tokens never stored) |
+| `restaurants` | `id` (PK, `R001`–`R120`), `city`, `cuisine`, `description`, `description_flagged_untrusted`, `lat`, `lng`, `rating`, `open_hours`, `is_open`, `price_band` | Seeded catalog + prompt-injection flag |
+| `dishes` | `id` (PK, `D0001`–`D3000`), `restaurant_id` (FK → `restaurants`), `name`, `veg_type` (CHECK), `jain_friendly`, `spice_level`, `allergens_json`, `price`, `prep_minutes`, `rating` | Menu items linked to restaurants |
+| `cart_items` | `(user_id, dish_id)` (PK), `restaurant_id` (FK), `quantity` (CHECK `> 0`) | Strictly user-isolated active cart |
+| `order_confirmations` | `confirmation_id` (PK), `user_id` (FK), `restaurant_id`, `cart_hash`, `total`, `requires_high_value_confirm`, `expires_at`, `consumed_at` | Single-use 5-minute approval tokens for `place_order` |
+| `orders` | `id` (PK), `user_id` (FK), `restaurant_id`, `status` (CHECK), `items_json`, `subtotal`, `delivery_fee`, `taxes`, `total`, `eta_minutes`, `delivery_address`, `confirmation_id` (UNIQUE), `high_value_confirmed`, `timeline_json` | Immutable placed orders + lifecycle timeline |
+| `group_orders` | `id` (PK), `share_code` (UNIQUE), `owner_user_id` (FK), `city`, `title`, `status` (`OPEN`/`LOCKED`/`ORDERED`) | Shareable collaborative order sessions |
+| `group_order_items` | `id` (PK), `group_id` (FK → `group_orders`), `user_id`, `participant_name`, `dish_id` (FK → `dishes`), `unit_price`, `quantity` | Individual contributions inside a group cart |
+| `chat_sessions` | `id` (PK), `user_id` (FK → `users`), `title`, `messages_json`, `updated_at` | Reserved table for persisted multi-session chat history |
+
+Indexes: `idx_restaurants_city`, `idx_restaurants_cuisine`, `idx_dishes_restaurant`, `idx_dishes_veg_price`, `idx_orders_user`.
+
+## Architectural Trade-offs
+
+- **SQLite (`node:sqlite` WAL) vs. Managed Postgres**: SQLite makes local setup, Docker deployment, and ACID single-writer confirmation consumption zero-config and fast for an evaluation build. Trade-off: horizontal multi-instance scaling would require swapping to managed Postgres (e.g., Cloud SQL/Neon).
+- **Stateless Streamable HTTP `/mcp` vs. Stateful MCP Sessions**: Creating a fresh `McpServer` bound to the Bearer token's `user` per request guarantees zero cross-user session leakage and works smoothly across Cloud Run, MCP Inspector, and automated eval harnesses. Trade-off: tiny per-request transport overhead compared to pooled sessions.
+- **Single-restaurant cart vs. Multi-restaurant split checkout**: Matches standard food-delivery UX and keeps ETA strictly defined as `max(prep_minutes) + travel_time` from a single pickup kitchen, with an explicit inline replace-cart prompt when switching restaurants. Trade-off: users ordering spicy mains + desserts from separate kitchens place two separate orders.
+- **`gemini-3.5-flash-lite` vs. Heavier Reasoning Models**: Benchmarked ~45× faster than heavier reasoning defaults, keeping interactive chat and tool calling snappy. Trade-off: free-tier quota is capped at 15 RPM, so full 40-intent eval runs require pacing (`EVAL_DELAY_MS`) or a paid tier.
+- **Persistent Container Hosting vs. Serverless (Vercel)**: Chosen because the backend runs Express, embedded SQLite, `/mcp`, and long-lived SSE connections, which work reliably on Cloud Run, Render, Railway, or Fly.io using the included `Dockerfile`.
+- **Rotated Cuisine Photography vs. 120 Unique Restaurant Shoots**: Uses 21 distinct generated editorial food photos rotated per cuisine inside each city (so neighboring cards vary) and clean text-only menu rows (avoiding repeated thumbnails).
+

@@ -219,3 +219,42 @@ From the live runs against `data/raw/twiggy_genie_v1/intents.json`:
 - **Root cause**: Dataset inspection revealed **Pune has 0 Biryani restaurants and 0 Paneer Biryani dishes** (whereas Hyderabad has 68). The agent kept retrying search queries until hitting `maxToolRounds`.
 - **Fix applied**: Updated `server/genieAgent.ts` to (a) stop searching after 1–2 empty city queries and honestly offer closest available safe dishes, (b) remind users of the ₹2,000 double-confirmation rule for bulk requests, and (c) run a tool-free final synthesis turn instead of emitting a step-limit error. Verified with live re-run: Genie now cleanly explains Paneer Biryani isn't available in Pune and offers vegetarian alternatives at Masala Kitchen 17.
 - **Second improvement**: Benchmarked `gemini-helium` minimal (`30.3 s` for 3 words) vs. `gemini-3.5-flash-lite` minimal (`0.67 s` — **45× faster**) and switched Genie to `gemini-3.5-flash-lite` with automatic 429 backoff.
+
+---
+
+## 10. Test Logins & Sample Profiles
+
+No hardcoded production credentials are stored in the repository. Create isolated test sessions in one of two ways:
+
+1. **In the Web App**: Open **Profile** → **Quick profile** (calls `POST /api/eval/token`), or switch to **Sign up** to create an email/password account (`scrypt`-hashed).
+2. **Via API (`POST /api/eval/token`)** for automated tests, MCP Inspector, Claude Desktop, or Cursor:
+   - **Vegetarian + peanut allergy (Bengaluru)**: `{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}`
+   - **Jain diner (Mumbai)**: `{"diet":"jain","allergens":["peanut"],"city":"Mumbai","budget":400}`
+   - **Eggetarian (Delhi)**: `{"diet":"eggetarian","allergens":[],"city":"Delhi","budget":350}`
+   - **Non-veg + shellfish allergy (Hyderabad)**: `{"diet":"nonveg","allergens":["shellfish"],"city":"Hyderabad","budget":600}`
+
+---
+
+## 11. Feature Status
+
+| Area | Status | Notes |
+|---|---|---|
+| M1 Auth & per-user profile | Done | Signup/login (`scrypt`), hashed Bearer tokens, `POST /api/eval/token`, strict user isolation |
+| M2 Commerce API & simulator | Done | 120 restaurants, 3,000 dishes, Haversine ETA, closed-restaurant blocking, `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` |
+| M3 Remote MCP server (`/mcp`) | Done | Streamable HTTP, Bearer auth, exact 8 typed tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) |
+| M4 Genie web agent | Done | Connects directly to `/mcp` via official MCP SDK client; multi-turn edits, clarifying questions, preview before ordering |
+| M5 Code-level guardrails | Done | Diet (veg/jain/eggetarian/nonveg), allergen alias normalization, >₹2,000 second confirmation, single-use confirmation IDs, 8/8 prompt-injection descriptions sanitized |
+| M6 Eval suite (`npm run eval`) | Done | Reproducible script on official `intents.json`; extended runs paced for Gemini Free Tier 15 RPM limit |
+| G1 Streaming & tool-call trace | Done | Real-time SSE chat with collapsible MCP tool trace |
+| G2 Preference memory | Done | Favorite restaurants and usual dishes (`GET /api/profile/memory`) with one-click reorder |
+| G3 Live order tracking (SSE) | Done | Pushed live into both chat (`LiveOrderCard`) and Orders view |
+| Bonus features | Done | Voice input/output, Hinglish prompts, shareable group orders (SSE), IST time-of-day + live Open-Meteo weather suggestions, 21 distinct generated food photos |
+
+---
+
+## 12. AI Usage Log
+
+- **Runtime AI**: The Genie chat agent uses the Google Gemini API (`@google/genai`, model `gemini-3.5-flash-lite`) via `GEMINI_API_KEY` from the server environment; no API keys are committed to the repo.
+- **Development assistance**: AI coding and image generation tools were used to scaffold components, debug edge cases (e.g., IST timezone handling, multi-step flavor search fallback, Docker volume mount path), generate the 21 editorial food photographs bundled in `src/assets/images/`, and draft documentation.
+- **Verification**: Dataset integrity (`120` restaurants, `3,000` dishes, `40` intents), all 8/8 prompt-injection sanitizations, REST lifecycle/guardrail checks, production-mode smoke tests, and all `19/19` live MCP SDK contract tests were executed directly against the running server.
+
